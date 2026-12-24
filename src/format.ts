@@ -10,6 +10,10 @@ export function formatCurrency(value: number): string {
   }).format(value);
 }
 
+export function formatWholeCurrency(value: number): string {
+  return formatCurrency(Math.round(value));
+}
+
 export function formatPercent(value: number, fractionDigits = 2): string {
   if (!Number.isFinite(value)) {
     return "0%";

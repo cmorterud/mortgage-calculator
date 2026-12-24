@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { validateStaticMortgageRate } from "./rates";
+import {
+  getStaticFifteenYearFixedRate,
+  getStaticThirtyYearFixedRate,
+  validateStaticMortgageRate,
+} from "./rates";
 
 const validRateFile = {
   source: "FRED MORTGAGE30US",
@@ -20,5 +24,14 @@ describe("static mortgage rate data", () => {
         { ...validRateFile, rate: "6.43" },
       ),
     ).toBeNull();
+  });
+
+  it("rejects a rate file from the wrong series", () => {
+    expect(validateStaticMortgageRate(validRateFile, "FRED MORTGAGE15US")).toBeNull();
+  });
+
+  it("bundles valid 30-year and 15-year averages", () => {
+    expect(getStaticThirtyYearFixedRate()).toMatchObject({ source: "FRED MORTGAGE30US", warning: null });
+    expect(getStaticFifteenYearFixedRate()).toMatchObject({ source: "FRED MORTGAGE15US", warning: null });
   });
 });

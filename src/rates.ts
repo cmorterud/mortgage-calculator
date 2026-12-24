@@ -1,24 +1,34 @@
-import staticMortgageRate from "./data/mortgage30us.json";
+import staticFifteenYearRate from "./data/mortgage15us.json";
+import staticThirtyYearRate from "./data/mortgage30us.json";
 import type { StaticRateResult } from "./types";
 
 const RATE_WARNING = "Could not load the latest national average rate. Enter a rate manually.";
 
+type RateSource = "FRED MORTGAGE30US" | "FRED MORTGAGE15US";
+
 interface StaticMortgageRate {
-  source: string;
+  source: RateSource;
   sourceUrl: string;
   date: string;
   rate: number;
   fetchedAt: string;
 }
 
-
 export function getStaticThirtyYearFixedRate(): StaticRateResult {
-  const rateFile = validateStaticMortgageRate(staticMortgageRate);
+  return getStaticRate(staticThirtyYearRate, "FRED MORTGAGE30US");
+}
+
+export function getStaticFifteenYearFixedRate(): StaticRateResult {
+  return getStaticRate(staticFifteenYearRate, "FRED MORTGAGE15US");
+}
+
+function getStaticRate(value: unknown, source: RateSource): StaticRateResult {
+  const rateFile = validateStaticMortgageRate(value, source);
 
   if (!rateFile) {
     return {
       rate: null,
-      source: "FRED MORTGAGE30US",
+      source,
       asOf: null,
       warning: RATE_WARNING,
     };
@@ -38,8 +48,9 @@ export function getDefaultInterestRate(fallbackRate: number): number {
 
 export function validateStaticMortgageRate(
   value: unknown,
+  source: RateSource = "FRED MORTGAGE30US",
 ): StaticMortgageRate | null {
-  if (!isStaticMortgageRate(value)) {
+  if (!isStaticMortgageRate(value, source)) {
     return null;
   }
 
@@ -50,7 +61,7 @@ export function validateStaticMortgageRate(
   return value;
 }
 
-function isStaticMortgageRate(value: unknown): value is StaticMortgageRate {
+function isStaticMortgageRate(value: unknown, source: RateSource): value is StaticMortgageRate {
   if (typeof value !== "object" || value === null) {
     return false;
   }
@@ -58,7 +69,7 @@ function isStaticMortgageRate(value: unknown): value is StaticMortgageRate {
   const candidate = value as Record<string, unknown>;
 
   return (
-    candidate.source === "FRED MORTGAGE30US" &&
+    candidate.source === source &&
     typeof candidate.sourceUrl === "string" &&
     typeof candidate.date === "string" &&
     typeof candidate.rate === "number" &&
