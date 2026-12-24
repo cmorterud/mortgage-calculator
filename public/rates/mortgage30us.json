@@ -1,7 +1,7 @@
 {
   "source": "FRED MORTGAGE30US",
   "sourceUrl": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=MORTGAGE30US",
-  "date": "2026-12-17",
-  "rate": 7.15,
-  "fetchedAt": "2026-12-24T16:37:01.399261Z"
+  "date": "2026-12-24",
+  "rate": 7.21,
+  "fetchedAt": "2026-12-24T20:11:41.742756Z"
 }
