@@ -330,6 +330,62 @@ select {
   color: #eaf5f1;
 }
 
+[data-view-only][hidden] {
+  display: none;
+}
+
+.view-control {
+  margin-bottom: 18px;
+}
+
+/* Keep the answer near the top: the tax and insurance inputs move below the comparison. */
+.compare-view #app {
+  display: flex;
+  flex-direction: column;
+}
+
+.compare-view #calculator-form {
+  display: contents;
+}
+
+.compare-view .cost-panel {
+  order: 1;
+}
+
+.compare-view .view-control {
+  align-self: flex-start;
+}
+
+.compare-headline {
+  margin-bottom: 8px;
+  font-size: clamp(1.4rem, 3vw, 2rem);
+  line-height: 1.15;
+}
+
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.compare-card .metric {
+  margin-bottom: 14px;
+}
+
+.compare-card .result-row {
+  margin-bottom: 10px;
+}
+
+.metric .metric-unit {
+  margin: 4px 0 0;
+}
+
+.compare-note {
+  max-width: 720px;
+  margin: 8px 0 0;
+  line-height: 1.5;
+}
+
 .chart-wrap {
   position: relative;
   width: 100%;
@@ -384,7 +440,8 @@ th {
 
   .field-grid,
   .headline-results,
-  .results-grid {
+  .results-grid,
+  .compare-grid {
     grid-template-columns: 1fr;
   }
 

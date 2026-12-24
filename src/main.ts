@@ -6,16 +6,39 @@ import {
 import {
   destroyAmortizationChart,
   renderAmortizationChart,
+  renderComparisonChart,
   type ChartMode,
 } from "./charts";
-import { formatCurrency, formatMonthsAsYearsAndMonths, formatPercent, parseNumberInput } from "./format";
-import { getDefaultInterestRate, getStaticThirtyYearFixedRate } from "./rates";
+import { compareLoans, describeComparison, type CompareRates, type LoanComparison } from "./compare";
+import {
+  formatCurrency,
+  formatMonthsAsYearsAndMonths,
+  formatPercent,
+  formatWholeCurrency,
+  parseNumberInput,
+} from "./format";
+import { getDefaultInterestRate, getStaticFifteenYearFixedRate, getStaticThirtyYearFixedRate } from "./rates";
 import { buildShareUrl, decodeSharedView, SHARE_PARAM } from "./share";
 import "./styles.css";
-import type { MortgageInput, ValidationError } from "./types";
+import type { MortgageInput, MortgageResult, ValidationError } from "./types";
 
 const STORAGE_KEY = "mortgage-calculator-inputs-v1";
+const COMPARE_STORAGE_KEY = "mortgage-calculator-compare-v1";
 const FALLBACK_INTEREST_RATE = 6.75;
+const FALLBACK_FIFTEEN_YEAR_RATE = 6;
+
+type ViewMode = "single" | "compare";
+
+interface CompareState {
+  view: ViewMode;
+  /** Only rates the user typed. Missing rates follow the national averages. */
+  rates: Partial<CompareRates>;
+}
+
+const compareRateFields: Array<{ key: keyof CompareRates; name: string; label: string }> = [
+  { key: "thirtyYear", name: "compareThirtyYearRate", label: "30-year interest rate" },
+  { key: "fifteenYear", name: "compareFifteenYearRate", label: "15-year interest rate" },
+];
 
 const defaultInput: MortgageInput = {
   homePrice: 400000,
@@ -41,6 +64,7 @@ let rateLookup = getStaticThirtyYearFixedRate();
 const initialSharedView = decodeSharedView(new URLSearchParams(window.location.search).get(SHARE_PARAM));
 let state = loadInput(initialSharedView?.input);
 let chartMode: ChartMode = initialSharedView?.chartMode ?? "balance";
+let compareState = loadCompareState();
 
 const app = document.querySelector<HTMLDivElement>("#app");
 
@@ -63,19 +87,36 @@ app.innerHTML = `
     <p class="share-status" id="share-status" aria-live="polite"></p>
   </header>
 
+  <div class="segmented-control view-control" role="group" aria-label="Calculator view">
+    <button class="segment-button" type="button" data-view="single">Single loan</button>
+    <button class="segment-button" type="button" data-view="compare">Compare 15 vs 30</button>
+  </div>
+
   <form id="calculator-form" novalidate>
     <section class="panel">
       <h2>Home & Loan</h2>
       <div class="field-grid loan-field-grid">
         ${numberField("homePrice", "Home price", "$", "400,000")}
-        <label class="field">
+        <label class="field" data-view-only="single">
           <span>Mortgage type</span>
           <select name="mortgageType">
             <option value="30-year-fixed-conventional">30-year fixed conventional</option>
             <option value="15-year-fixed-conventional">15-year fixed conventional</option>
           </select>
         </label>
-        ${numberField("manualInterestRate", "Annual interest rate", "%", String(defaultInput.manualInterestRate))}
+        <div data-view-only="single">
+          ${numberField("manualInterestRate", "Annual interest rate", "%", String(defaultInput.manualInterestRate))}
+        </div>
+        ${compareRateFields.map(({ name, label }) => `
+          <label class="field" for="${name}" data-view-only="compare">
+            <span>${label}</span>
+            <span class="input-shell">
+              <span aria-hidden="true">%</span>
+              <input id="${name}" inputmode="decimal" name="${name}" autocomplete="off" />
+            </span>
+            <span class="error" data-error-for="${name}"></span>
+          </label>
+        `).join("")}
       </div>
       <div class="field-grid down-payment-grid">
         <label class="field">
@@ -91,7 +132,7 @@ app.innerHTML = `
       <p class="helper rate-helper" id="rate-status">Default rate comes from static FRED data updated by GitHub Actions. You can edit it.</p>
     </section>
 
-    <section class="panel">
+    <section class="panel cost-panel">
       <h2>Taxes, Insurance, PMI, HOA</h2>
       <div class="field-grid">
         <label class="field">
@@ -150,7 +191,7 @@ app.innerHTML = `
       </div>
     </section>
 
-    <section class="panel">
+    <section class="panel" data-view-only="single">
       <h2>Extra Payments</h2>
       <div class="field-grid compact-grid">
         ${numberField("extraMonthlyPrincipal", "Extra monthly principal", "$", "0")}
@@ -162,10 +203,10 @@ app.innerHTML = `
   <section class="panel" id="chart-section">
     <div class="section-heading-row">
       <div>
-        <h2>Amortization chart</h2>
-        <p class="helper chart-helper">Charts are based on the same amortization model as the table.</p>
+        <h2 id="chart-title">Amortization chart</h2>
+        <p class="helper chart-helper" data-view-only="single">Charts are based on the same amortization model as the table.</p>
       </div>
-      <div class="segmented-control" aria-label="Chart mode">
+      <div class="segmented-control" aria-label="Chart mode" data-view-only="single">
         <button class="segment-button active" type="button" data-chart-mode="balance">Balance over time</button>
         <button class="segment-button" type="button" data-chart-mode="principalInterest">Principal vs interest by year</button>
       </div>
@@ -175,7 +216,7 @@ app.innerHTML = `
       <canvas id="amortization-chart"></canvas>
     </div>
   </section>
-  <section class="panel" id="amortization"></section>
+  <section class="panel" id="amortization" data-view-only="single"></section>
 `;
 
 const form = getRequiredElement<HTMLFormElement>("#calculator-form");
@@ -186,11 +227,13 @@ const amortizationChart = getRequiredElement<HTMLCanvasElement>("#amortization-c
 const amortization = getRequiredElement<HTMLElement>("#amortization");
 const rateStatus = getRequiredElement<HTMLElement>("#rate-status");
 const shareStatus = getRequiredElement<HTMLElement>("#share-status");
+const chartTitle = getRequiredElement<HTMLElement>("#chart-title");
 
 form.addEventListener("input", handleFormChange);
 form.addEventListener("change", handleFormChange);
+form.addEventListener("focusout", syncCompareFields);
 document.addEventListener("click", (event) => {
-  const target = (event.target as HTMLElement).closest<HTMLElement>("[data-action], [data-chart-mode]");
+  const target = (event.target as HTMLElement).closest<HTMLElement>("[data-action], [data-chart-mode], [data-view]");
 
   if (!target) {
     return;
@@ -205,12 +248,20 @@ document.addEventListener("click", (event) => {
     rateLookup = getStaticThirtyYearFixedRate();
     state = getDefaultInput();
     chartMode = "balance";
+    compareState = { view: compareState.view, rates: {} };
+    saveCompareState();
     shareStatus.textContent = "";
     render();
   }
 
   if (action === "share") {
     void shareCurrentView();
+  }
+
+  if (target.dataset.view === "single" || target.dataset.view === "compare") {
+    compareState = { ...compareState, view: target.dataset.view };
+    saveCompareState();
+    render();
   }
 
   if (selectedChartMode) {
@@ -293,6 +344,19 @@ function handleFormChange(): void {
     next.insurancePercent = (next.insuranceAnnualAmount / next.homePrice) * 100;
   }
 
+  const rates: Partial<CompareRates> = {};
+  for (const { key, name } of compareRateFields) {
+    const text = String(formData.get(name) ?? "").trim();
+    const rate = parseNumberInput(text);
+
+    // Clearing the field, or leaving the displayed average alone, keeps following the average.
+    if (text !== "" && (compareState.rates[key] !== undefined || rate !== getAverageCompareRates()[key])) {
+      rates[key] = rate;
+    }
+  }
+
+  compareState = { ...compareState, rates };
+  saveCompareState();
   state = next;
   saveInput(state);
   render();
@@ -300,11 +364,19 @@ function handleFormChange(): void {
 
 function render(): void {
   syncForm();
+  syncCompareFields();
+  syncView();
   syncConditionalFields();
   syncEditableFields();
+  renderRateStatus();
+
+  if (compareState.view === "compare") {
+    renderComparison();
+    return;
+  }
+
   const errors = validateInput(state);
   renderErrors(errors);
-  renderRateStatus();
 
   if (errors.length > 0) {
     renderChart(null);
@@ -370,6 +442,131 @@ function render(): void {
       </table>
     </div>
   `;
+}
+
+function renderComparison(): void {
+  const rates = getCompareRates();
+  const errors: Array<{ field: string; message: string }> = validateInput({
+    ...state,
+    manualInterestRate: 0,
+    extraMonthlyPrincipal: 0,
+  });
+
+  for (const { key, name } of compareRateFields) {
+    if (!Number.isFinite(rates[key]) || rates[key] < 0) {
+      errors.push({ field: name, message: "Enter an interest rate of 0% or more." });
+    }
+  }
+
+  renderErrors(errors);
+
+  if (errors.length > 0) {
+    renderComparisonBalances(null);
+    results.innerHTML = `
+      <h2>15-year vs 30-year</h2>
+      <div class="empty-state">Fix the highlighted inputs to compare loans.</div>
+    `;
+    return;
+  }
+
+  const comparison = compareLoans(state, rates);
+
+  if (comparison.thirtyYear.loanAmount <= 0) {
+    renderComparisonBalances(null);
+    results.innerHTML = `
+      <h2>15-year vs 30-year</h2>
+      <div class="empty-state">The down payment covers the full price, so there is no loan to compare.</div>
+    `;
+    return;
+  }
+
+  const { thirtyYear, fifteenYear, thirtyYearPaidLikeFifteen } = comparison;
+  const extra = thirtyYearPaidLikeFifteen.extraMonthlyPrincipal;
+  const extraInterest = thirtyYearPaidLikeFifteen.totalInterest - fifteenYear.totalInterest;
+
+  renderComparisonBalances(comparison);
+  results.innerHTML = `
+    <h2 class="compare-headline">${describeComparison(comparison)}</h2>
+    <p class="helper">On a ${formatWholeCurrency(thirtyYear.loanAmount)} loan. Monthly totals include property tax, insurance, PMI, and HOA.</p>
+    <div class="compare-grid">
+      ${loanCard("30-year", thirtyYear)}
+      ${loanCard("15-year", fifteenYear)}
+      ${loanCard("30-year, paid like a 15", thirtyYearPaidLikeFifteen)}
+    </div>
+    ${extra > 0 ? `
+      <p class="compare-note">
+        Paying ${formatWholeCurrency(extra)} extra a month on the 30-year pays it off in
+        ${formatMonthsAsYearsAndMonths(thirtyYearPaidLikeFifteen.payoffMonths)}. It costs
+        ${formatWholeCurrency(Math.abs(extraInterest))} ${extraInterest >= 0 ? "more" : "less"} interest than the 15-year,
+        but the extra is optional, so it can stop at any time.
+      </p>
+    ` : ""}
+  `;
+}
+
+function loanCard(title: string, result: MortgageResult): string {
+  const hasExtra = result.extraMonthlyPrincipal > 0;
+
+  return `
+    <div class="compare-card">
+      <div class="metric">
+        <span>${title}</span>
+        <strong>${formatWholeCurrency(result.totalMonthlyWithExtra)}</strong>
+        <span class="metric-unit">a month</span>
+      </div>
+      ${resultRow(hasExtra ? "Loan payment with extra" : "Loan payment", formatWholeCurrency(result.principalAndInterest + result.extraMonthlyPrincipal))}
+      ${resultRow("Interest rate", formatPercent(result.interestRate))}
+      ${resultRow("Total interest", formatWholeCurrency(result.totalInterest))}
+      ${resultRow("Paid off in", formatMonthsAsYearsAndMonths(result.payoffMonths))}
+    </div>
+  `;
+}
+
+function renderComparisonBalances(comparison: LoanComparison | null): void {
+  chartEmpty.hidden = comparison !== null;
+  chartWrap.hidden = comparison === null;
+
+  if (comparison) {
+    renderComparisonChart(amortizationChart, comparison);
+  } else {
+    destroyAmortizationChart();
+  }
+}
+
+function syncView(): void {
+  document.body.classList.toggle("compare-view", compareState.view === "compare");
+  document.querySelectorAll<HTMLElement>("[data-view-only]").forEach((element) => {
+    element.hidden = element.dataset.viewOnly !== compareState.view;
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-view]").forEach((button) => {
+    const isActive = button.dataset.view === compareState.view;
+    button.classList.toggle("active", isActive);
+    button.setAttribute("aria-pressed", String(isActive));
+  });
+  chartTitle.textContent = compareState.view === "compare" ? "Balance still owed" : "Amortization chart";
+}
+
+function syncCompareFields(): void {
+  const rates = getCompareRates();
+
+  for (const { key, name } of compareRateFields) {
+    const control = form.elements.namedItem(name);
+
+    if (control instanceof HTMLInputElement && document.activeElement !== control && Number.isFinite(rates[key])) {
+      control.value = cleanNumber(rates[key]);
+    }
+  }
+}
+
+function getAverageCompareRates(): CompareRates {
+  return {
+    thirtyYear: getDefaultInterestRate(FALLBACK_INTEREST_RATE),
+    fifteenYear: getStaticFifteenYearFixedRate().rate ?? FALLBACK_FIFTEEN_YEAR_RATE,
+  };
+}
+
+function getCompareRates(): CompareRates {
+  return { ...getAverageCompareRates(), ...compareState.rates };
 }
 
 function renderChart(result: ReturnType<typeof calculateMortgage> | null): void {
@@ -471,7 +668,7 @@ function getControlDisplayValue(key: keyof MortgageInput, value: unknown): strin
   return typeof value === "number" ? cleanNumber(value) : String(value ?? "");
 }
 
-function renderErrors(errors: ValidationError[]): void {
+function renderErrors(errors: Array<Pick<ValidationError, "message"> & { field: string }>): void {
   document.querySelectorAll<HTMLElement>(".error").forEach((element) => {
     element.textContent = "";
   });
@@ -485,6 +682,19 @@ function renderErrors(errors: ValidationError[]): void {
 }
 
 function renderRateStatus(): void {
+  if (compareState.view === "compare") {
+    const fifteenYear = getStaticFifteenYearFixedRate();
+    const averages = getAverageCompareRates();
+    const isLoaded = rateLookup.rate !== null && fifteenYear.rate !== null;
+    const asOf = rateLookup.asOf === fifteenYear.asOf ? ` dated ${rateLookup.asOf}` : "";
+
+    rateStatus.classList.toggle("warning", !isLoaded);
+    rateStatus.textContent = isLoaded
+      ? `National averages from FRED${asOf}: ${formatPercent(averages.thirtyYear)} for a 30-year and ${formatPercent(averages.fifteenYear)} for a 15-year. These are not lender quotes, so enter your own rates when you have them.`
+      : "Could not load the latest national average rates. Enter both rates manually.";
+    return;
+  }
+
   if (rateLookup.warning) {
     rateStatus.textContent = rateLookup.warning;
     rateStatus.classList.add("warning");
@@ -552,8 +762,40 @@ function saveInput(input: MortgageInput): void {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(input));
 }
 
+function loadCompareState(): CompareState {
+  if (initialSharedView) {
+    return initialSharedView.compareRates
+      ? { view: "compare", rates: initialSharedView.compareRates }
+      : { view: "single", rates: {} };
+  }
+
+  try {
+    const saved = JSON.parse(localStorage.getItem(COMPARE_STORAGE_KEY) ?? "{}") as Partial<CompareState>;
+    const rates: Partial<CompareRates> = {};
+
+    for (const { key } of compareRateFields) {
+      const rate = saved.rates?.[key];
+      if (typeof rate === "number" && Number.isFinite(rate)) {
+        rates[key] = rate;
+      }
+    }
+
+    return { view: saved.view === "compare" ? "compare" : "single", rates };
+  } catch {
+    return { view: "single", rates: {} };
+  }
+}
+
+function saveCompareState(): void {
+  localStorage.setItem(COMPARE_STORAGE_KEY, JSON.stringify(compareState));
+}
+
 async function shareCurrentView(): Promise<void> {
-  const shareUrl = buildShareUrl({ input: state, chartMode });
+  const shareUrl = buildShareUrl({
+    input: state,
+    chartMode,
+    compareRates: compareState.view === "compare" ? getCompareRates() : undefined,
+  });
   const copied = await copyText(shareUrl);
   shareStatus.textContent = copied ? "Share link copied." : shareUrl;
 }

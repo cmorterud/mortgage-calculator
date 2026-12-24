@@ -14,6 +14,7 @@ import {
   type ChartOptions,
 } from "chart.js";
 import { formatCurrency } from "./format";
+import type { LoanComparison } from "./compare";
 import type { AmortizationSummaryYear, MortgageResult } from "./types";
 
 Chart.register(
@@ -45,6 +46,11 @@ export function renderAmortizationChart(
   }
 
   activeChart = new Chart(canvas, buildChartConfig(mode, result));
+}
+
+export function renderComparisonChart(canvas: HTMLCanvasElement, comparison: LoanComparison): void {
+  destroyAmortizationChart();
+  activeChart = new Chart(canvas, buildComparisonChartConfig(comparison));
 }
 
 export function destroyAmortizationChart(): void {
@@ -111,6 +117,38 @@ function buildBalanceChartConfig(result: MortgageResult): ChartConfiguration<"li
   return {
     type: "line",
     data: { labels, datasets },
+    options: commonChartOptions("Remaining loan balance"),
+  };
+}
+
+function buildComparisonChartConfig(comparison: LoanComparison): ChartConfiguration<"line"> {
+  const series = [
+    { label: "30-year", result: comparison.thirtyYear, color: "#476fdf" },
+    { label: "15-year", result: comparison.fifteenYear, color: "#d07a31" },
+    {
+      label: "30-year, paid like a 15",
+      result: comparison.thirtyYearPaidLikeFifteen,
+      color: "#1f8a5f",
+      borderDash: [6, 4],
+    },
+  ];
+  const yearCount = Math.max(...series.map(({ result }) => result.yearlySummary.length));
+
+  return {
+    type: "line",
+    data: {
+      labels: ["Start", ...buildYearLabels(yearCount)],
+      datasets: series.map(({ label, result, color, borderDash }) => ({
+        label,
+        data: [result.loanAmount, ...getYearlyChartData(result.yearlySummary).map((year) => year.endingBalance)],
+        borderColor: color,
+        backgroundColor: color,
+        borderWidth: 2,
+        borderDash,
+        pointRadius: 0,
+        pointHoverRadius: 4,
+      })),
+    },
     options: commonChartOptions("Remaining loan balance"),
   };
 }
